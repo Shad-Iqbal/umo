@@ -1,0 +1,201 @@
+import AppKit
+import Vision
+
+enum Engine: String, CaseIterable {
+    case apple, gemini, llama
+    var name: String { ["apple": "On-device", "gemini": "Gemini", "llama": "LlamaParse"][rawValue]! }
+}
+
+/// Select a screen region, read its text, put it on the clipboard.
+enum OCR {
+    static var busy = false
+
+    static func run(_ slot: Slot) {
+        guard !busy else { return }
+        guard Permissions.screen else { Permissions.askScreen(); return }
+        busy = true
+        let engine = Prefs.engine(slot)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("umo-\(UUID().uuidString).png")
+        let shot = Process()
+        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        shot.arguments = ["-i", "-x", "-t", "png", file.path]   // -i region select, -x no sound
+        shot.terminationHandler = { _ in
+            defer { try? FileManager.default.removeItem(at: file) }
+            guard let png = try? Data(contentsOf: file) else { busy = false; return }   // Esc pressed
+            if engine != .apple { DispatchQueue.main.async { Toast.show("Reading…", symbol: "text.viewfinder", seconds: 60) } }
+            let result = Result { try read(png, engine) }
+            DispatchQueue.main.async {
+                busy = false
+                switch result {
+                case .success(let text) where !text.isEmpty:
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)   // the clipboard watcher adds it to history
+                    Toast.show(text, symbol: "checkmark.circle.fill")
+                case .success: Toast.show("No text found", symbol: "exclamationmark.triangle.fill")
+                case .failure(let e): Toast.show(e.localizedDescription, symbol: "exclamationmark.triangle.fill", seconds: 5)
+                }
+            }
+        }
+        do { try shot.run() } catch { busy = false; Toast.show(error.localizedDescription, symbol: "exclamationmark.triangle.fill", seconds: 5) }
+    }
+
+    static func read(_ png: Data, _ engine: Engine) throws -> String {
+        switch engine {
+        case .apple: return try vision(png)
+        case .gemini: return try gemini(png)
+        case .llama: return try llama(png)
+        }
+    }
+
+    // MARK: engines
+
+    /// Apple Vision, on this Mac. No Bangla.
+    private static func vision(_ png: Data) throws -> String {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.recognitionLanguages = ["en-US"]
+        req.usesLanguageCorrection = true
+        try VNImageRequestHandler(data: png).perform([req])
+        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+
+    static let prompt = "Transcribe all text in this image exactly as written, keeping line breaks. Output only the text."
+
+    private static func gemini(_ png: Data) throws -> String {
+        let body: [String: Any] = [
+            "contents": [["parts": [["inline_data": ["mime_type": "image/png", "data": png.base64EncodedString()]], ["text": prompt]] as [[String: Any]]]],
+            "generationConfig": ["temperature": 0],
+        ]
+        return try cloud(.gemini) { model, key in
+            var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!)
+            req.httpMethod = "POST"
+            req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let json = try call(.gemini, req)
+            let parts = ((json["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]]
+            return parts?.compactMap { $0["text"] as? String }.joined() ?? ""
+        }
+    }
+
+    /// LlamaParse (LlamaCloud): upload the picture as a parse job, then ask for the result until it is ready.
+    /// The "model" here is the tier. On the test pictures "agentic" was exact, "cost_effective" read Bangla
+    /// but garbled small code, and "fast" could not read Bangla at all.
+    private static func llama(_ png: Data) throws -> String {
+        let api = "https://api.cloud.llamaindex.ai/api/v2/parse"
+        return try cloud(.llama) { tier, key in
+            let boundary = "umo-\(UUID().uuidString)"
+            var body = Data()
+            func part(_ head: String, _ data: Data) {
+                body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; \(head)\r\n\r\n".utf8)); body.append(data); body.append(Data("\r\n".utf8))
+            }
+            part("name=\"configuration\"", try JSONSerialization.data(withJSONObject: ["tier": tier, "version": "latest"]))
+            part("name=\"file\"; filename=\"screen.png\"\r\nContent-Type: image/png", png)
+            body.append(Data("--\(boundary)--\r\n".utf8))
+            var upload = URLRequest(url: URL(string: api + "/upload")!)
+            upload.httpMethod = "POST"
+            upload.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            upload.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            upload.httpBody = body
+            guard let id = try call(.llama, upload)["id"] as? String else { throw Failure("LlamaParse gave no job id") }
+
+            var result = URLRequest(url: URL(string: api + "/\(id)?expand=text")!)
+            result.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            for _ in 0..<60 {   // up to 30 s
+                Thread.sleep(forTimeInterval: 0.5)
+                let json = try call(.llama, result)
+                let job = json["job"] as? [String: Any] ?? [:]
+                switch job["status"] as? String ?? "" {
+                case "COMPLETED":
+                    let pages = (json["text"] as? [String: Any])?["pages"] as? [[String: Any]] ?? []
+                    return pages.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                        .replacingOccurrences(of: #"\n{2,}"#, with: "\n", options: .regularExpression)   // it puts a blank line between screen lines
+                case "PENDING", "RUNNING": continue
+                case let other: throw Failure("LlamaParse \(other.lowercased()): \(job["error_message"] as? String ?? "")")
+                }
+            }
+            throw Failure("LlamaParse took too long")
+        }
+    }
+
+    /// Tries every model (or tier) with every key until one answers. The error shown is the last one seen.
+    private static func cloud(_ engine: Engine, attempt: (String, String) throws -> String) throws -> String {
+        let keys = Prefs.keys(engine), models = Prefs.models(engine)
+        guard !keys.isEmpty else { throw Failure("Add a \(engine.name) key in Settings") }
+        var last: Error = Failure("\(engine.name) did not answer")
+        for model in models {
+            for key in keys {
+                do { return try attempt(model, key).trimmingCharacters(in: .whitespacesAndNewlines) } catch { last = error }
+            }
+        }
+        throw last
+    }
+
+    /// One request. Returns the JSON reply, or throws the provider's own message.
+    private static func call(_ engine: Engine, _ request: URLRequest) throws -> [String: Any] {
+        var req = request
+        req.timeoutInterval = 20
+        let done = DispatchSemaphore(value: 0)
+        var out: (Data, Int, Error?) = (Data(), 0, nil)
+        URLSession.shared.dataTask(with: req) { d, r, e in
+            out = (d ?? Data(), (r as? HTTPURLResponse)?.statusCode ?? 0, e); done.signal()
+        }.resume()
+        done.wait()   // callers are on a background thread
+        if let error = out.2 { throw Failure(error.localizedDescription) }
+        let json = (try? JSONSerialization.jsonObject(with: out.0)) as? [String: Any] ?? [:]
+        guard (200..<300).contains(out.1) else {
+            let said = (json["error"] as? [String: Any])?["message"] as? String ?? json["detail"] as? String ?? json["message"] as? String ?? ""
+            throw Failure("\(engine.name) \(out.1): \(said)".trimmingCharacters(in: CharacterSet(charactersIn: ": ")))
+        }
+        return json
+    }
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ m: String) { errorDescription = m }
+    }
+}
+
+/// Small pill at the bottom of the screen that confirms what was copied.
+enum Toast {
+    private static var panel: NSPanel?
+    private static var hide: DispatchWorkItem?
+
+    static func show(_ text: String, symbol: String, seconds: Double = 1.6) {
+        hide?.cancel()
+        panel?.orderOut(nil)
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = .init(pointSize: 15, weight: .medium)
+        icon.contentTintColor = symbol.hasPrefix("checkmark") ? .systemGreen : (symbol.hasPrefix("exclamation") ? .systemOrange : .secondaryLabelColor)
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        let label = NSTextField(labelWithString: line)
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let stack = NSStackView(views: [icon, label])
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 16)
+        stack.widthAnchor.constraint(lessThanOrEqualToConstant: 460).isActive = true
+
+        let fx = NSVisualEffectView()
+        fx.material = .hudWindow; fx.state = .active; fx.blendingMode = .behindWindow
+        fx.wantsLayer = true; fx.layer?.cornerRadius = 12; fx.layer?.masksToBounds = true
+        fx.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: fx.leadingAnchor), stack.trailingAnchor.constraint(equalTo: fx.trailingAnchor),
+                                     stack.topAnchor.constraint(equalTo: fx.topAnchor), stack.bottomAnchor.constraint(equalTo: fx.bottomAnchor)])
+        let size = stack.fittingSize
+        let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .statusBar
+        p.ignoresMouseEvents = true
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.contentView = fx
+        let screen = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame ?? .zero
+        p.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.minY + 96))
+        p.orderFrontRegardless()
+        panel = p
+        let work = DispatchWorkItem { p.orderOut(nil); if panel === p { panel = nil } }
+        hide = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+}
