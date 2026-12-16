@@ -21,7 +21,7 @@ cp umo.icns "$APP/Contents/Resources/umo.icns"
 "$APP/Contents/MacOS/umo" --selftest
 
 if security find-identity -p codesigning | grep -q "\"$SIGN\""; then
-  codesign --force --options runtime --sign "$SIGN" "$APP"
+  codesign --force --options runtime --entitlements umo.entitlements --sign "$SIGN" "$APP"   # hardened runtime needs the entitlement for the microphone
 else
   echo "No '$SIGN' identity: ad-hoc signing (permissions reset on every rebuild)"
   codesign --force --sign - "$APP"
@@ -33,7 +33,7 @@ install)
   pkill -x umo 2>/dev/null || true
   rm -rf /Applications/umo.app
   cp -R "$APP" /Applications/umo.app
-  open /Applications/umo.app
+  open /Applications/umo.app || { sleep 2; open /Applications/umo.app; }   # right after quitting, the first try can be refused
   echo "Installed /Applications/umo.app"
   ;;
 dmg)

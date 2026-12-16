@@ -2,8 +2,14 @@ import AppKit
 import Vision
 
 enum Engine: String, CaseIterable {
-    case apple, gemini, llama
-    var name: String { ["apple": "On-device", "gemini": "Gemini", "llama": "LlamaParse"][rawValue]! }
+    case apple, gemini, llama, groq
+    var name: String { ["apple": "On-device", "gemini": "Gemini", "llama": "LlamaParse", "groq": "Groq Whisper"][rawValue]! }
+    static let ocr: [Engine] = [.apple, .gemini, .llama]   // the engines that read pictures
+
+    /// Where a new API key for this service comes from.
+    var keyPage: URL? {
+        URL(string: ["gemini": "https://aistudio.google.com/apikey", "llama": "https://cloud.llamaindex.ai/api-key", "groq": "https://console.groq.com/keys"][rawValue] ?? "")
+    }
 }
 
 /// Select a screen region, read its text, put it on the clipboard.
@@ -32,7 +38,7 @@ enum OCR {
                     NSPasteboard.general.setString(text, forType: .string)   // the clipboard watcher adds it to history
                     Toast.show(text, symbol: "checkmark.circle.fill")
                 case .success: Toast.show("No text found", symbol: "exclamationmark.triangle.fill")
-                case .failure(let e): Toast.show(e.localizedDescription, symbol: "exclamationmark.triangle.fill", seconds: 5)
+                case .failure(let e): Toast.show(e.localizedDescription, symbol: "exclamationmark.triangle.fill", seconds: 6, action: AppDelegate.showSettings)
                 }
             }
         }
@@ -44,6 +50,7 @@ enum OCR {
         case .apple: return try vision(png)
         case .gemini: return try gemini(png)
         case .llama: return try llama(png)
+        case .groq: throw Failure("Groq Whisper reads speech, not pictures")
         }
     }
 
@@ -61,9 +68,12 @@ enum OCR {
 
     static let prompt = "Transcribe all text in this image exactly as written, keeping line breaks. Output only the text."
 
-    private static func gemini(_ png: Data) throws -> String {
+    private static func gemini(_ png: Data) throws -> String { try gemini(png, mime: "image/png", prompt: prompt) }
+
+    /// Sends one file (a picture or a recording) and an instruction to Gemini.
+    static func gemini(_ file: Data, mime: String, prompt: String, timeout: Double = 20) throws -> String {
         let body: [String: Any] = [
-            "contents": [["parts": [["inline_data": ["mime_type": "image/png", "data": png.base64EncodedString()]], ["text": prompt]] as [[String: Any]]]],
+            "contents": [["parts": [["inline_data": ["mime_type": mime, "data": file.base64EncodedString()]], ["text": prompt]] as [[String: Any]]]],
             "generationConfig": ["temperature": 0],
         ]
         return try cloud(.gemini) { model, key in
@@ -72,7 +82,7 @@ enum OCR {
             req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
-            let json = try call(.gemini, req)
+            let json = try call(.gemini, req, timeout: timeout)
             let parts = ((json["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]]
             return parts?.compactMap { $0["text"] as? String }.joined() ?? ""
         }
@@ -119,7 +129,7 @@ enum OCR {
     }
 
     /// Tries every model (or tier) with every key until one answers. The error shown is the last one seen.
-    private static func cloud(_ engine: Engine, attempt: (String, String) throws -> String) throws -> String {
+    static func cloud(_ engine: Engine, attempt: (String, String) throws -> String) throws -> String {
         let keys = Prefs.keys(engine), models = Prefs.models(engine)
         guard !keys.isEmpty else { throw Failure("Add a \(engine.name) key in Settings") }
         var last: Error = Failure("\(engine.name) did not answer")
@@ -132,9 +142,9 @@ enum OCR {
     }
 
     /// One request. Returns the JSON reply, or throws the provider's own message.
-    private static func call(_ engine: Engine, _ request: URLRequest) throws -> [String: Any] {
+    static func call(_ engine: Engine, _ request: URLRequest, timeout: Double = 20) throws -> [String: Any] {
         var req = request
-        req.timeoutInterval = 20
+        req.timeoutInterval = timeout
         let done = DispatchSemaphore(value: 0)
         var out: (Data, Int, Error?) = (Data(), 0, nil)
         URLSession.shared.dataTask(with: req) { d, r, e in
@@ -156,28 +166,44 @@ enum OCR {
     }
 }
 
-/// Small pill at the bottom of the screen that confirms what was copied.
+/// Small pill at the bottom of the screen that says what happened.
+/// With an `action` it shows a chevron and can be clicked, so a problem leads to where it is fixed.
 enum Toast {
     private static var panel: NSPanel?
     private static var hide: DispatchWorkItem?
+    private static weak var label: NSTextField?
+    private static var action: (() -> Void)?
 
-    static func show(_ text: String, symbol: String, seconds: Double = 1.6) {
-        hide?.cancel()
-        panel?.orderOut(nil)
+    private final class Pill: NSVisualEffectView {
+        override func mouseDown(with event: NSEvent) { Toast.clicked() }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    static func show(_ text: String, symbol: String, seconds: Double = 1.6, action: (() -> Void)? = nil) {
+        dismiss()
+        Toast.action = action
         let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = .init(pointSize: 15, weight: .medium)
-        icon.contentTintColor = symbol.hasPrefix("checkmark") ? .systemGreen : (symbol.hasPrefix("exclamation") ? .systemOrange : .secondaryLabelColor)
+        icon.contentTintColor = symbol.hasPrefix("checkmark") ? .systemGreen : symbol.hasPrefix("exclamation") ? .systemOrange
+            : symbol == "mic.fill" ? .systemRed : .secondaryLabelColor
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
         let label = NSTextField(labelWithString: line)
-        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)   // a running clock keeps its width
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        Toast.label = label
         let stack = NSStackView(views: [icon, label])
+        if action != nil {
+            let go = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Open") ?? NSImage())
+            go.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+            go.contentTintColor = .tertiaryLabelColor
+            stack.addArrangedSubview(go)
+        }
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 16)
         stack.widthAnchor.constraint(lessThanOrEqualToConstant: 460).isActive = true
 
-        let fx = NSVisualEffectView()
+        let fx = Pill()
         fx.material = .hudWindow; fx.state = .active; fx.blendingMode = .behindWindow
         fx.wantsLayer = true; fx.layer?.cornerRadius = 12; fx.layer?.masksToBounds = true
         fx.addSubview(stack)
@@ -187,15 +213,41 @@ enum Toast {
         let size = stack.fittingSize
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .statusBar
-        p.ignoresMouseEvents = true
+        p.ignoresMouseEvents = action == nil
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.contentView = fx
         let screen = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame ?? .zero
         p.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.minY + 96))
         p.orderFrontRegardless()
         panel = p
-        let work = DispatchWorkItem { p.orderOut(nil); if panel === p { panel = nil } }
+        let work = DispatchWorkItem { if panel === p { dismiss() } }
         hide = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    /// Changes the words of the pill on screen. Its width stays, so keep the length the same.
+    static func update(_ text: String) { label?.stringValue = text }
+
+    static func dismiss() {
+        hide?.cancel(); hide = nil
+        panel?.orderOut(nil); panel = nil
+        action = nil
+    }
+
+    private static func clicked() {
+        let run = action
+        dismiss()
+        run?()
+    }
+
+    /// Test hook (`umo --shot out.png --toast "words" [--symbol name] [--go]`): picture of a pill.
+    static func debugShot(to path: String, text: String, symbol: String, clickable: Bool) {
+        show(text, symbol: symbol, seconds: 30, action: clickable ? {} : nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            if let n = panel?.windowNumber, let cg = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(n), [.bestResolution]) {
+                try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+            NSApp.terminate(nil)
+        }
     }
 }

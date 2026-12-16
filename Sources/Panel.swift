@@ -125,6 +125,8 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let table = NSTableView()
     private let preview = NSView()
     private let metaIcon = NSImageView(), meta = NSTextField(labelWithString: "")
+    private let guide = NSStackView()      // in place of the list and preview while there is no history: what umo does, and the keys
+    private let divider = NSBox()
     private var chips: [Chip] = []
     private var actions: [NSButton] = []
     private var rows: [Row] = []
@@ -185,6 +187,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             c.tag = i; c.isBordered = false; c.imagePosition = .imageOnly; c.refusesFirstResponder = true
             c.symbolConfiguration = .init(pointSize: 13, weight: .medium)
             c.setAccessibilityLabel(f.2)
+            c.toolTip = f.2
             c.widthAnchor.constraint(equalToConstant: 32).isActive = true
             c.heightAnchor.constraint(equalToConstant: 26).isActive = true
             return c
@@ -225,10 +228,15 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         footer.setCustomSpacing(16, after: actions[0]); footer.setCustomSpacing(16, after: actions[1]); footer.setCustomSpacing(16, after: actions[2])
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
 
-        let lines = (0..<3).map { _ -> NSBox in let b = NSBox(); b.boxType = .separator; return b }
-        for v in [top, list, preview, footer, metaIcon] + lines { v.translatesAutoresizingMaskIntoConstraints = false }
-        for v in [top, list, preview, footer] + lines { root.addSubview(v) }
+        divider.boxType = .separator
+        let lines = [NSBox(), divider, NSBox()]
+        lines.forEach { $0.boxType = .separator }
+        guide.orientation = .vertical; guide.alignment = .centerX; guide.spacing = 18
+        for v in [top, list, preview, footer, metaIcon, guide] + lines { v.translatesAutoresizingMaskIntoConstraints = false }
+        for v in [top, list, preview, footer, guide] + lines { root.addSubview(v) }
         NSLayoutConstraint.activate([
+            guide.centerXAnchor.constraint(equalTo: root.centerXAnchor), guide.centerYAnchor.constraint(equalTo: list.centerYAnchor),
+            lines[0].heightAnchor.constraint(equalToConstant: 1), lines[2].heightAnchor.constraint(equalToConstant: 1),   // or the layout is free to grow a line instead of the list
             top.topAnchor.constraint(equalTo: root.topAnchor), top.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             top.trailingAnchor.constraint(equalTo: root.trailingAnchor), top.heightAnchor.constraint(equalToConstant: 54),
             lines[0].topAnchor.constraint(equalTo: top.bottomAnchor), lines[0].leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -288,7 +296,11 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
                               : CGWindowListCreateImage(r, .optionOnScreenOnly, kCGNullWindowID, [.bestResolution]) {
                 try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
             }
-            NSApp.terminate(nil)
+            guard CommandLine.arguments.contains("--hold") else { NSApp.terminate(nil); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {   // --hold: stay open 4 s, then closed 6 s, so memory can be measured in both
+                self.hide()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { NSApp.terminate(nil) }
+            }
         }
     }
 
@@ -307,6 +319,8 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func hide() {
         if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
         panel.orderOut(nil)
+        preview.subviews.forEach { $0.removeFromSuperview() }   // a closed panel should not keep a decoded picture in memory,
+        DispatchQueue.main.async { malloc_zone_pressure_relief(nil, 0) }   // nor the freed space behind it: hand that back to macOS
     }
 
     func windowDidResignKey(_ notification: Notification) { hide() }
@@ -332,6 +346,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             rows.append(.clip(c))
         }
         for (i, chip) in chips.enumerated() { chip.on = PanelController.filters[i].0 == filter }
+        search.placeholderString = filter == nil ? "Search" : "Search " + (PanelController.filters.first { $0.0 == filter }?.2.lowercased() ?? "")
         table.reloadData()
         let target = rows.firstIndex { if case .clip(let c) = $0 { return c.id == old }; return false }
             ?? rows.firstIndex { if case .clip = $0 { return true }; return false }
@@ -419,9 +434,12 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         preview.subviews.forEach { $0.removeFromSuperview() }
         let clip = selected
         for b in actions { b.isHidden = clip == nil }
+        let fresh = store.clips.isEmpty
+        guide.isHidden = !fresh; divider.isHidden = fresh
         guard let clip else {
             metaIcon.image = nil; meta.stringValue = ""
-            let empty = NSTextField(labelWithString: store.clips.isEmpty ? "Nothing copied yet" : "No matches")
+            if fresh { fillGuide(); return }
+            let empty = NSTextField(labelWithString: "No matches")
             empty.font = .systemFont(ofSize: 13); empty.textColor = .tertiaryLabelColor
             empty.translatesAutoresizingMaskIntoConstraints = false
             preview.addSubview(empty)
@@ -461,6 +479,27 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         default: break
         }
         meta.stringValue = parts.joined(separator: "  ·  ")
+    }
+
+    /// The first thing a new user sees: what umo does and which keys do it.
+    private func fillGuide() {
+        guide.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let title = NSTextField(labelWithString: "Nothing copied yet")
+        title.font = .systemFont(ofSize: 15, weight: .medium); title.textColor = .secondaryLabelColor
+        let keys = NSGridView(numberOfColumns: 2, rows: 0)
+        keys.rowSpacing = 9; keys.columnSpacing = 14
+        let does: [(Slot, String)] = [(.clipboard, "Open this clipboard"), (.english, "Copy text from the screen"),
+                                      (.bangla, "Copy Bangla text from the screen"), (.dictate, "Dictate")]
+        for (slot, what) in does {
+            guard let shortcut = Prefs.shortcut(slot) else { continue }
+            let key = NSTextField(labelWithString: shortcut.label)
+            key.font = .systemFont(ofSize: 13, weight: .medium); key.textColor = .tertiaryLabelColor
+            let name = NSTextField(labelWithString: what)
+            name.font = .systemFont(ofSize: 13)
+            keys.addRow(with: [key, name])
+        }
+        keys.column(at: 0).xPlacement = .trailing
+        for v in [title, keys] as [NSView] { guide.addArrangedSubview(v) }
     }
 
     private func textView(_ clip: Clip) -> NSView {

@@ -315,5 +315,24 @@ func selfTest() {
     let used = Slot.allCases.compactMap(Prefs.shortcut).map { "\($0.mods)-\($0.key)" }
     precondition(Set(used).count == used.count)   // no two actions on the same keys
     precondition(Slot.allCases.filter { $0.pane != nil } == [.storage, .privacy])
+    precondition(Slot.english.engines == [.apple, .gemini, .llama] && Slot.bangla.engines.first == .llama && Slot.dictate.engines.first == .gemini)
+    precondition([0, 640_000, 2_449_000, 38_000_000, 1_260_000_000].map(NetMeter.rate) == ["0 KB/s", "640 KB/s", "2.4 MB/s", "38 MB/s", "1.3 GB/s"])
+    precondition(NetMeter.rate(999_400) == "999 KB/s" && NetMeter.rate(999_600) == "1.0 MB/s" && NetMeter.rate(9_960_000) == "10 MB/s")
+    func wav(_ samples: [Int16]) -> Data {   // header with a padding chunk before "data", as AVAudioRecorder writes it
+        var d = Data("RIFF\0\0\0\0WAVEFLLR".utf8); d += [4, 0, 0, 0, 0, 0, 0, 0]; d += Data("data".utf8); d += [0, 0, 0, 0]
+        samples.forEach { var v = $0.littleEndian; d += Data(bytes: &v, count: 2) }
+        return d
+    }
+    precondition(!Dictation.loud(wav(Array(repeating: 20, count: 16_000))) && !Dictation.loud(Data()))
+    precondition(Dictation.loud(wav(Array(repeating: 20, count: 16_000) + (0..<1600).map { $0 % 2 == 0 ? 3000 : -3000 })))
+    precondition(SettingsController.services(for: [.apple, .gemini, .gemini]) == [.gemini] && SettingsController.services(for: [.groq, .llama]) == [.llama, .groq])
+    precondition(Engine.allCases.filter { $0.keyPage == nil } == [.apple])
+    precondition([7, 65, 300].map(Dictation.timeLabel) == ["0:07", "1:05", "5:00"])
+    let kept = Prefs.modelText(.groq)   // changed models are saved, and going back to the default is not stored
+    Prefs.setModelText(.groq, "x-test"); let custom = Prefs.modelText(.groq)
+    Prefs.setModelText(.groq, kept)
+    precondition(custom == "x-test" && Prefs.modelText(.groq) == kept)
+    if let w = Prefs.shortcut(.clipboard) { precondition(Prefs.owner(of: w, except: .english) == .clipboard && Prefs.owner(of: w, except: .clipboard) == nil) }
+    precondition(press(123, "", [.option])!.menuKey.unicodeScalars.first?.value == UInt32(NSLeftArrowFunctionKey) && w.menuKey == "w")
     print("selftest ok")
 }
