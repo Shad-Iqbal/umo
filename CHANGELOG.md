@@ -2,6 +2,29 @@
 
 All notable changes to umo are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and umo uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.5.1] - 2026-12-17
+
+### Added
+
+- **Settings → General → Dictate in**: the languages you dictate in, as codes such as `en, bn`.
+- **ElevenLabs Scribe** as a dictation engine. It hears Bangla and English switching inside one recording, keeps English words in English. It listens live: the recording streams to Scribe while you speak, so the text is ready a second or two after you stop, even for a long dictation. If the live connection fails, the whole recording is sent instead (models `scribe_v3`, then `scribe_v2`).
+- If the dictation service fails or takes too long, the same recording goes to your other dictation services that have a key, so what you said isn't lost.
+- `umo --live file.wav` streams a recording to Scribe at speaking pace and says how long the text took after the end.
+- `umo --dictate file.wav` runs a recording through the same path as a real dictation, fallbacks included.
+
+### Fixed
+
+- Longer dictations timed out. Speech services now get 30 seconds plus a quarter of the recording's length to answer, and umo moves on after one timeout instead of trying another model and waiting again. The message says which service was too slow.
+- Groq Whisper lost, translated or garbled speech that switched between languages, because a Bangla hint was sent with every recording. The hint is gone. With more than one language set, umo sends each stretch between pauses on its own and keeps the answer to the languages you set.
+
+### Changed
+
+- Gemini is told which languages to expect and not to translate.
+- Dictation shows a small capsule of sound bars at the bottom of the screen instead of a text pill: they move with your voice while umo listens and ripple while it transcribes. No timer, and no pill when the text arrives or when you cancel. Problems still get a pill.
+- The menu bar item keeps its width while umo is listening.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added
@@ -63,5 +86,6 @@ First public release.
 - Clipboard history with search, type filters, pins, previews and plain-text paste.
 - Screen OCR: English with Apple Vision, Bangla with Gemini.
 
+[0.5.1]: https://github.com/Shad-Iqbal/umo/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Shad-Iqbal/umo/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Shad-Iqbal/umo/releases/tag/v0.4.0

@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let look = arg("--look") { NSApp.appearance = NSAppearance(named: look == "light" ? .aqua : .darkAqua) }
             Permissions.pretend = args.contains("--granted")
             if args.contains("--meter") { NetMeter.shared.debugShot(to: out, look: BarLook(rawValue: arg("--bar") ?? "") ?? .speed) }
+            else if let what = arg("--bars") { Bars.debugShot(to: out, what: what) }
             else if let words = arg("--toast") { Toast.debugShot(to: out, text: words, symbol: arg("--symbol") ?? "checkmark.circle.fill", clickable: args.contains("--go")) }
             else if args.contains("--settings") { settings.debugShot(to: out, runTests: args.contains("--test"), models: args.contains("--models")) }
             else { panel.debugShot(to: out, query: arg("--query") ?? "", down: Int(arg("--down") ?? "") ?? 0, kind: arg("--kind")) }
@@ -114,12 +115,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let now = Dictation.recording ? "mic" : look.rawValue + (look == .icon ? "" : " \(NetMeter.rate(rates.up)) \(NetMeter.rate(rates.down))")
         guard now != shown else { return }   // most seconds the numbers are the same: draw nothing
         shown = now
-        if Dictation.recording {   // a red microphone in every look, so it's clear umo is listening
-            button.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "umo, listening")
+        let usual = look == .icon ? NSImage(systemSymbolName: NetMeter.symbol, accessibilityDescription: "umo")
+            : NetMeter.barImage(icon: look == .both, up: rates.up, down: rates.down)
+        if Dictation.recording, let mic = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: nil) {
+            // A red microphone in every look, drawn at the usual width so nothing in the menu bar moves.
+            let image = NSImage(size: usual?.size ?? mic.size, flipped: false) { rect in
+                mic.draw(in: NSRect(x: ((rect.width - mic.size.width) / 2).rounded(), y: ((rect.height - mic.size.height) / 2).rounded(),
+                                    width: mic.size.width, height: mic.size.height))
+                return true
+            }
+            image.isTemplate = true
+            image.accessibilityDescription = "umo, listening"
+            button.image = image
             button.contentTintColor = .systemRed
         } else {
-            button.image = look == .icon ? NSImage(systemSymbolName: NetMeter.symbol, accessibilityDescription: "umo")
-                : NetMeter.barImage(icon: look == .both, up: rates.up, down: rates.down)
+            button.image = usual
             button.contentTintColor = nil
         }
     }
@@ -160,8 +170,20 @@ if args.contains("--selftest") {
     do { print(try OCR.read(Data(contentsOf: URL(fileURLWithPath: args[i + 2])), engine)) }
     catch { print("error: \(error.localizedDescription)"); exit(1) }
 } else if let i = args.firstIndex(of: "--transcribe"), args.count > i + 2, let engine = Engine(rawValue: args[i + 1]) {
-    // umo --transcribe gemini|groq speech.wav : print the transcript (same code path as dictation)
+    // umo --transcribe gemini|scribe|groq speech.wav : print the transcript (same code path as dictation)
     do { print(try Dictation.transcribe(Data(contentsOf: URL(fileURLWithPath: args[i + 2])), engine)) }
+    catch { print("error: \(error.localizedDescription)"); exit(1) }
+} else if let i = args.firstIndex(of: "--live"), args.count > i + 1 {
+    // umo --live speech.wav : stream a recording to Scribe live at speaking pace; prints the text and how long it took after the end
+    let wav = try Data(contentsOf: URL(fileURLWithPath: args[i + 1]))
+    guard let live = Live(languages: Prefs.languages, read: Live.playing(wav)) else { print("error: add an ElevenLabs Scribe key"); exit(1) }
+    Thread.sleep(forTimeInterval: Double(Dictation.samples(wav).count) / Double(Dictation.rate) + 0.3)
+    let stopped = Date()
+    do { let text = try live.finish(); print(text); print(String(format: "after the end: %.1f s", Date().timeIntervalSince(stopped))) }
+    catch { print("error: \(error.localizedDescription)"); exit(1) }
+} else if let i = args.firstIndex(of: "--dictate"), args.count > i + 1 {
+    // umo --dictate speech.wav : what a dictation would type, with the chosen service and the fallbacks
+    do { print(try Dictation.transcribe(Data(contentsOf: URL(fileURLWithPath: args[i + 1])), from: Prefs.engine(.dictate))) }
     catch { print("error: \(error.localizedDescription)"); exit(1) }
 } else if args.contains("--menu") {
     // umo --menu [--granted] : print the menu as it would open now (hidden items in brackets)
@@ -179,7 +201,7 @@ if args.contains("--selftest") {
     let tx = b.reduce(0.0) { $0 + Double($1.value.tx &- (a[$1.key]?.tx ?? $1.value.tx)) } / 2
     print("down \(NetMeter.rate(rx))  up \(NetMeter.rate(tx))  interfaces \(b.keys.sorted().joined(separator: " "))")
 } else if let i = args.firstIndex(of: "--import-keys"), args.count > i + 2, let engine = Engine(rawValue: args[i + 1]) {
-    // umo --import-keys gemini|llama|groq keys.txt : copy keys from a file into umo's private key file
+    // umo --import-keys gemini|llama|groq|scribe keys.txt : copy keys from a file into umo's private key file
     Prefs.setKeyText(engine, (try? String(contentsOfFile: args[i + 2])) ?? "")
     print("\(Prefs.keys(engine).count) \(engine.name) key(s) saved")
 } else {

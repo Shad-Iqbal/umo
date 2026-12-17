@@ -31,7 +31,7 @@ enum Slot: String, CaseIterable {
         switch self {
         case .english: return Engine.ocr
         case .bangla: return [.llama, .gemini]   // the on-device engine has no Bangla
-        case .dictate: return [.gemini, .groq]
+        case .dictate: return [.gemini, .scribe, .groq]
         default: return []
         }
     }
@@ -99,7 +99,7 @@ enum Prefs {
         .storage: Shortcut(key: UInt32(kVK_ANSI_U), mods: cs, label: "⌃⇧U", ch: "u"),
         .privacy: Shortcut(key: UInt32(kVK_ANSI_Y), mods: cs, label: "⌃⇧Y", ch: "y"),
     ]
-    private static let defaultModels: [Engine: String] = [.gemini: "gemini-3.1-flash-lite, gemini-3.5-flash-lite", .llama: "agentic, cost_effective", .groq: "whisper-large-v3"]
+    private static let defaultModels: [Engine: String] = [.gemini: "gemini-3.1-flash-lite, gemini-3.5-flash-lite", .llama: "agentic, cost_effective", .groq: "whisper-large-v3", .scribe: "scribe_v3, scribe_v2"]
 
     static func shortcut(_ slot: Slot) -> Shortcut? {
         guard let data = d.data(forKey: "shortcut.\(slot.rawValue)") else { return defaultShortcuts[slot] }
@@ -116,6 +116,12 @@ enum Prefs {
     }
 
     static func setEngine(_ slot: Slot, _ e: Engine) { d.set(e.rawValue, forKey: "engine.\(slot.rawValue)") }
+
+    /// The languages dictated in, as codes ("en", "bn"). Empty: the speech service decides.
+    static var languages: [String] {
+        get { split(d.string(forKey: "dictation.languages") ?? "").map { $0.lowercased() }.filter { (2...3).contains($0.count) } }
+        set { d.set(newValue.joined(separator: ", "), forKey: "dictation.languages") }
+    }
 
     static var barLook: BarLook {
         get { BarLook(rawValue: d.string(forKey: "barLook") ?? "") ?? .speed }
@@ -320,7 +326,8 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     private var serviceRows: [Engine: [NSGridRow]] = [:]   // keys, models, test result
     private var setupRows: [NSGridRow] = [], shortcutsHeader: NSGridRow!, servicesHeader: NSGridRow!
     private var lookPop: NSPopUpButton!, loginBox: NSButton!
-    static let cloud: [Engine] = [.llama, .gemini, .groq]
+    private let languages = NSTextField()
+    static let cloud: [Engine] = [.llama, .gemini, .scribe, .groq]
 
     /// What each permission lets umo do, and how to ask for it.
     private static let permissions: [(need: String, name: String, granted: () -> Bool, ask: () -> Void)] = [
@@ -424,6 +431,13 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         lookPop.target = self; lookPop.action = #selector(pickLook(_:))
         lookPop.setAccessibilityLabel("Menu bar shows")
         wide(grid.addRow(with: [label("Menu bar"), lookPop]))
+        languages.stringValue = Prefs.languages.joined(separator: ", ")
+        languages.placeholderString = "Any language"
+        languages.toolTip = "Language codes, such as en, bn"
+        languages.setAccessibilityLabel("Dictation languages")
+        languages.delegate = self
+        languages.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        wide(grid.addRow(with: [label("Dictate in"), languages]))
         loginBox = NSButton(checkboxWithTitle: "Open at login", target: self, action: #selector(toggleLogin(_:)))
         wide(grid.addRow(with: [NSGridCell.emptyContentView, loginBox]))
         let clear = NSButton(title: "Clear History…", target: self, action: #selector(clearHistory))
@@ -542,6 +556,8 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     }
 
     private func save() {
+        Prefs.languages = languages.stringValue.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
+        languages.stringValue = Prefs.languages.joined(separator: ", ")   // shown as it was understood
         for engine in SettingsController.cloud {
             if let f = keyFields[engine], f.stringValue != Prefs.keyText(engine) { Prefs.setKeyText(engine, f.stringValue) }
             if let f = modelFields[engine] {
@@ -589,7 +605,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         button.isEnabled = false
         DispatchQueue.global().async {
             let start = Date()
-            let result = Result { try engine == .groq ? Dictation.checkGroq() : OCR.read(png, engine) }
+            let result = Result { try engine == .groq ? Dictation.checkGroq() : engine == .scribe ? Dictation.checkScribe() : OCR.read(png, engine) }
             let took = String(format: "%.1f s", Date().timeIntervalSince(start))
             DispatchQueue.main.async {
                 button.isEnabled = true

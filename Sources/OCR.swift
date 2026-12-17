@@ -2,13 +2,14 @@ import AppKit
 import Vision
 
 enum Engine: String, CaseIterable {
-    case apple, gemini, llama, groq
-    var name: String { ["apple": "On-device", "gemini": "Gemini", "llama": "LlamaParse", "groq": "Groq Whisper"][rawValue]! }
+    case apple, gemini, llama, groq, scribe
+    var name: String { ["apple": "On-device", "gemini": "Gemini", "llama": "LlamaParse", "groq": "Groq Whisper", "scribe": "ElevenLabs Scribe"][rawValue]! }
     static let ocr: [Engine] = [.apple, .gemini, .llama]   // the engines that read pictures
 
     /// Where a new API key for this service comes from.
     var keyPage: URL? {
-        URL(string: ["gemini": "https://aistudio.google.com/apikey", "llama": "https://cloud.llamaindex.ai/api-key", "groq": "https://console.groq.com/keys"][rawValue] ?? "")
+        URL(string: ["gemini": "https://aistudio.google.com/apikey", "llama": "https://cloud.llamaindex.ai/api-key", "groq": "https://console.groq.com/keys",
+                          "scribe": "https://elevenlabs.io/app/settings/api-keys"][rawValue] ?? "")
     }
 }
 
@@ -50,7 +51,7 @@ enum OCR {
         case .apple: return try vision(png)
         case .gemini: return try gemini(png)
         case .llama: return try llama(png)
-        case .groq: throw Failure("Groq Whisper reads speech, not pictures")
+        case .groq, .scribe: throw Failure("\(engine.name) reads speech, not pictures")
         }
     }
 
@@ -135,7 +136,10 @@ enum OCR {
         var last: Error = Failure("\(engine.name) did not answer")
         for model in models {
             for key in keys {
-                do { return try attempt(model, key).trimmingCharacters(in: .whitespacesAndNewlines) } catch { last = error }
+                do { return try attempt(model, key).trimmingCharacters(in: .whitespacesAndNewlines) } catch {
+                    if (error as? Failure)?.timedOut == true { throw error }   // the service is slow, not the key: another try waits as long again
+                    last = error
+                }
             }
         }
         throw last
@@ -151,10 +155,14 @@ enum OCR {
             out = (d ?? Data(), (r as? HTTPURLResponse)?.statusCode ?? 0, e); done.signal()
         }.resume()
         done.wait()   // callers are on a background thread
-        if let error = out.2 { throw Failure(error.localizedDescription) }
+        if let error = out.2 {
+            if (error as? URLError)?.code == .timedOut { throw Failure("\(engine.name) took too long to answer", timedOut: true) }
+            throw Failure(error.localizedDescription)
+        }
         let json = (try? JSONSerialization.jsonObject(with: out.0)) as? [String: Any] ?? [:]
         guard (200..<300).contains(out.1) else {
-            let said = (json["error"] as? [String: Any])?["message"] as? String ?? json["detail"] as? String ?? json["message"] as? String ?? ""
+            let said = (json["error"] as? [String: Any])?["message"] as? String ?? json["detail"] as? String
+                ?? (json["detail"] as? [String: Any])?["message"] as? String ?? json["message"] as? String ?? ""
             throw Failure("\(engine.name) \(out.1): \(said)".trimmingCharacters(in: CharacterSet(charactersIn: ": ")))
         }
         return json
@@ -162,7 +170,8 @@ enum OCR {
 
     struct Failure: LocalizedError {
         let errorDescription: String?
-        init(_ m: String) { errorDescription = m }
+        var timedOut = false
+        init(_ m: String, timedOut: Bool = false) { errorDescription = m; self.timedOut = timedOut }
     }
 }
 
@@ -171,7 +180,6 @@ enum OCR {
 enum Toast {
     private static var panel: NSPanel?
     private static var hide: DispatchWorkItem?
-    private static weak var label: NSTextField?
     private static var action: (() -> Void)?
 
     private final class Pill: NSVisualEffectView {
@@ -184,14 +192,12 @@ enum Toast {
         Toast.action = action
         let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = .init(pointSize: 15, weight: .medium)
-        icon.contentTintColor = symbol.hasPrefix("checkmark") ? .systemGreen : symbol.hasPrefix("exclamation") ? .systemOrange
-            : symbol == "mic.fill" ? .systemRed : .secondaryLabelColor
+        icon.contentTintColor = symbol.hasPrefix("checkmark") ? .systemGreen : symbol.hasPrefix("exclamation") ? .systemOrange : .secondaryLabelColor
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
         let label = NSTextField(labelWithString: line)
-        label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)   // a running clock keeps its width
+        label.font = .systemFont(ofSize: 13, weight: .medium)
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        Toast.label = label
         let stack = NSStackView(views: [icon, label])
         if action != nil {
             let go = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Open") ?? NSImage())
@@ -224,9 +230,6 @@ enum Toast {
         hide = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
-
-    /// Changes the words of the pill on screen. Its width stays, so keep the length the same.
-    static func update(_ text: String) { label?.stringValue = text }
 
     static func dismiss() {
         hide?.cancel(); hide = nil

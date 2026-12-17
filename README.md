@@ -17,7 +17,7 @@ Under 1 MB to download, about 17 MB of memory, no dependencies.</p>
   - Paste as plain text with ⇧↵. Paste any of the first nine items with ⌘1–⌘9.
 - **Copy text from the screen** (⌃⇧E). Select a region and its text goes to the clipboard. English is read on your Mac with Apple Vision.
 - **Copy Bangla text from the screen** (⌃⇧R). Uses LlamaParse or Gemini with your own API key, because Apple Vision can't read Bangla.
-- **Dictation** (⌃⇧D). Tap to start and tap again to stop, or hold while you speak and let go. Esc cancels. The text is typed into the app you're in and kept in clipboard history. English, Bangla or both, through Gemini or Groq Whisper with your own API key.
+- **Dictation** (⌃⇧D). Tap to start and tap again to stop, or hold while you speak and let go. Esc cancels. The text is typed into the app you're in and kept in clipboard history. English, Bangla or both, through Gemini, ElevenLabs Scribe or Groq Whisper with your own API key.
 - **Network speed** in the menu bar: upload on top, download below, updated every second. It takes the place of umo's icon; in Settings choose **Network speed**, **Icon** or **Icon and speed**.
 - **System Settings shortcuts.** ⌃⇧U opens Storage and ⌃⇧Y opens Privacy & Security.
 - Every shortcut can be changed in Settings.
@@ -76,9 +76,14 @@ The arrow at the end of a service's line shows its LlamaParse tiers or models. T
 
 ## Dictation setup
 
-Dictation uses your Gemini keys by default, so if Bangla OCR already works, dictation does too. To use Whisper instead, pick **Groq Whisper** next to the Dictation shortcut in Settings, paste a key from [Groq](https://console.groq.com/keys) into the line that appears, and click **Test**. Groq is several times faster; Gemini is more accurate for Bangla.
+Dictation uses your Gemini keys by default, so if Bangla OCR already works, dictation does too. To use another service, pick it next to the Dictation shortcut in Settings, paste a key into the line that appears, and click **Test**:
 
-Recordings stop by themselves after 5 minutes. A recording with no sound in it is not sent.
+- **ElevenLabs Scribe** ([key](https://elevenlabs.io/app/settings/api-keys)): the best for Bangla and for speech that mixes Bangla and English. It keeps English words in English inside a Bangla sentence, and it listens while you speak, so the text is ready a second or two after you stop, however long you talk.
+- **Groq Whisper** ([key](https://console.groq.com/keys)): the fastest for English only.
+
+If you dictate in more than one language, list them under **Settings → General → Dictate in** as codes, for example `en, bn`. Gemini is then told you may switch between them, and Scribe hears the switches on its own. Whisper can only hear one language per request, so umo cuts the recording at your pauses and sends each stretch on its own; a language switch in the middle of a sentence still confuses it. Leave the field empty to let the service decide.
+
+If the service you picked fails or is too slow, umo sends the same recording to your other dictation services that have a key. Recordings stop by themselves after 5 minutes. A recording with no sound in it is not sent.
 
 ## Privacy
 

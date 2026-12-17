@@ -326,13 +326,30 @@ func selfTest() {
     precondition(!Dictation.loud(wav(Array(repeating: 20, count: 16_000))) && !Dictation.loud(Data()))
     precondition(Dictation.loud(wav(Array(repeating: 20, count: 16_000) + (0..<1600).map { $0 % 2 == 0 ? 3000 : -3000 })))
     precondition(SettingsController.services(for: [.apple, .gemini, .gemini]) == [.gemini] && SettingsController.services(for: [.groq, .llama]) == [.llama, .groq])
+    precondition(Slot.dictate.engines == [.gemini, .scribe, .groq] && SettingsController.services(for: [.groq, .scribe]) == [.scribe, .groq] && Prefs.defaultModelText(.scribe).hasPrefix("scribe_v3"))
     precondition(Engine.allCases.filter { $0.keyPage == nil } == [.apple])
-    precondition([7, 65, 300].map(Dictation.timeLabel) == ["0:07", "1:05", "5:00"])
+    precondition(Bars.loudness(-160) == 0 && Bars.loudness(-48) == 0 && Bars.loudness(0) == 1 && abs(Bars.loudness(-31) - 0.5) < 0.01)
     let kept = Prefs.modelText(.groq)   // changed models are saved, and going back to the default is not stored
     Prefs.setModelText(.groq, "x-test"); let custom = Prefs.modelText(.groq)
     Prefs.setModelText(.groq, kept)
     precondition(custom == "x-test" && Prefs.modelText(.groq) == kept)
     if let w = Prefs.shortcut(.clipboard) { precondition(Prefs.owner(of: w, except: .english) == .clipboard && Prefs.owner(of: w, except: .clipboard) == nil) }
     precondition(press(123, "", [.option])!.menuKey.unicodeScalars.first?.value == UInt32(NSLeftArrowFunctionKey) && w.menuKey == "w")
+    let voice = (0..<48_000).map { Int16($0 % 2 == 0 ? 3000 : -3000) }, hush = [Int16](repeating: 0, count: 9_600)   // 3 s of sound, 0.6 s of none
+    precondition(Dictation.pieces(voice + hush + voice).map(\.count) == [52_800, 52_800] && Dictation.pieces(hush + voice + hush).count == 1)
+    precondition(Dictation.pieces(voice + [Int16](repeating: 0, count: 3_200) + voice).count == 1)          // 0.2 s is a breath, not a pause
+    precondition(Dictation.pieces(Array(voice[..<16_000]) + hush + voice).count == 1)                        // too short to stand alone
+    precondition(Dictation.samples(Dictation.wav(voice[..<100])) == Array(voice[..<100]) && Dictation.loud(Dictation.wav(voice[...])))
+    precondition(["English", "bengali", "Hindi", "klingon"].map(Dictation.code) == ["en", "bn", "hi", "klingon"])
+    precondition(Dictation.prompt(["en", "bn"]).contains("English, Bangla and may switch") && !Dictation.prompt([]).contains("speaker"))
+    let clip = Dictation.wav(voice[...])   // a recording read while it is still being written comes out whole
+    precondition(Dictation.dataStart(clip) == 44 && Dictation.dataStart(clip.prefix(30)) == nil && Dictation.samples(clip) == voice)
+    let growing = FileManager.default.temporaryDirectory.appendingPathComponent("umo-selftest-\(UUID().uuidString).wav")
+    FileManager.default.createFile(atPath: growing.path, contents: clip.prefix(41))
+    let next = Live.tail(growing), early = next()
+    if let h = try? FileHandle(forWritingTo: growing) { h.seekToEndOfFile(); h.write(clip.dropFirst(41).prefix(1001)); h.write(clip.dropFirst(1042)); try? h.close() }
+    let rest = next()
+    try? FileManager.default.removeItem(at: growing)
+    precondition(early.isEmpty && rest.count == voice.count * 2 && Live.level(rest) == 3000)
     print("selftest ok")
 }
