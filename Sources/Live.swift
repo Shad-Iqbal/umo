@@ -18,7 +18,7 @@ final class Live {
 
     init?(languages: [String], read: @escaping () -> Data) {
         guard let key = Prefs.keys(.scribe).first else { return nil }
-        var query = ["model_id=\(Live.model)", "audio_format=pcm_16000", "commit_strategy=manual"]
+        var query = ["model_id=\(Live.model)", "audio_format=pcm_16000", "commit_strategy=manual", "no_verbatim=true"]   // no "uh", stutters or false starts
         if languages.count == 1 { query.append("language_code=\(languages[0])") }
         else { query.append("multilang_mode=true"); query += languages.map { "secondary_languages=\($0)" } }   // the set languages steer the script
         var req = URLRequest(url: URL(string: "wss://api.elevenlabs.io/v1/speech-to-text/realtime?" + query.joined(separator: "&"))!)
@@ -91,7 +91,7 @@ final class Live {
         while Date() < deadline {
             let (done, problem, words) = queue.sync { (committed >= commits, failure, texts) }
             if let problem { close(); throw OCR.Failure(problem) }
-            if done { close(); return words.joined(separator: " ") }
+            if done { close(); return Dictation.tidy(words.joined(separator: " "), Prefs.languages) }
             Thread.sleep(forTimeInterval: 0.05)
         }
         close()

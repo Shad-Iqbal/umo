@@ -4,6 +4,12 @@ All notable changes to umo are listed here. The format follows [Keep a Changelog
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-22
+
+### Changed
+
+- Dictation leaves out "uh", "um" and other filler sounds. With ElevenLabs Scribe, most stutters, repeated words and false starts go too, live and uploaded, with no added wait. A cut-off word goes when the full word follows ("tempera- temperature"). Gemini is asked to do the same.
+
 ## [0.5.1] - 2026-12-17
 
 ### Added
@@ -86,6 +92,7 @@ First public release.
 - Clipboard history with search, type filters, pins, previews and plain-text paste.
 - Screen OCR: English with Apple Vision, Bangla with Gemini.
 
+[0.5.2]: https://github.com/Shad-Iqbal/umo/releases/tag/v0.5.2
 [0.5.1]: https://github.com/Shad-Iqbal/umo/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Shad-Iqbal/umo/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Shad-Iqbal/umo/releases/tag/v0.4.0

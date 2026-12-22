@@ -342,6 +342,10 @@ func selfTest() {
     precondition(Dictation.samples(Dictation.wav(voice[..<100])) == Array(voice[..<100]) && Dictation.loud(Dictation.wav(voice[...])))
     precondition(["English", "bengali", "Hindi", "klingon"].map(Dictation.code) == ["en", "bn", "hi", "klingon"])
     precondition(Dictation.prompt(["en", "bn"]).contains("English, Bangla and may switch") && !Dictation.prompt([]).contains("speaker"))
+    let tidy = { Dictation.tidy($0, [$1]) }
+    precondition(tidy("Um, so it's, uh, December, um.", "en") == "So it's, December." && tidy("Uh.", "en").isEmpty && tidy("It works. Um. Yes. Uh, so the .env file... uh, broke", "en") == "It works. Yes. So the .env file... broke")
+    precondition(["He had had an umbrella, uh-oh.", "Re-read the well-known co-op e-mail, pre- and post-launch.", "The UM campus... yes?"].allSatisfy { tidy($0, "en") == $0 } && tidy("Wir treffen uns um drei", "de") == "Wir treffen uns um drei")
+    precondition(tidy("The tempera-temperature is, uh, up. Tempera- temperature", "en") == "The temperature is, up. Temperature")
     let clip = Dictation.wav(voice[...])   // a recording read while it is still being written comes out whole
     precondition(Dictation.dataStart(clip) == 44 && Dictation.dataStart(clip.prefix(30)) == nil && Dictation.samples(clip) == voice)
     let growing = FileManager.default.temporaryDirectory.appendingPathComponent("umo-selftest-\(UUID().uuidString).wav")

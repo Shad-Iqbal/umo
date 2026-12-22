@@ -83,6 +83,8 @@ Dictation uses your Gemini keys by default, so if Bangla OCR already works, dict
 
 If you dictate in more than one language, list them under **Settings → General → Dictate in** as codes, for example `en, bn`. Gemini is then told you may switch between them, and Scribe hears the switches on its own. Whisper can only hear one language per request, so umo cuts the recording at your pauses and sends each stretch on its own; a language switch in the middle of a sentence still confuses it. Leave the field empty to let the service decide.
 
+Fillers such as "uh" and "um" are left out. Scribe also drops most stutters, repeated words and false starts; Gemini drops some, and Groq Whisper keeps them. Words like "I mean" and corrections such as "Thursday, no wait, Friday" stay as you said them.
+
 If the service you picked fails or is too slow, umo sends the same recording to your other dictation services that have a key. Recordings stop by themselves after 5 minutes. A recording with no sound in it is not sent.
 
 ## Privacy
